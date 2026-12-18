@@ -1,3 +1,6 @@
+from typing import Literal
+
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,8 +20,40 @@ class Settings(BaseSettings):
     max_replies_per_day: int = 200
     max_replies_per_author_per_day: int = 5
     require_verified_author: bool = True
-    require_us_author: bool = True
+    require_us_author: bool = False
+    enable_web_search: bool = True
+    web_search_max_uses: int = 3
     db_path: str = "./data/bot.db"
+
+    # Video mode
+    bot_mode: Literal["text", "video"] = "text"
+    openrouter_api_key: str | None = None
+    video_model: str = "meta/muse-video-2"
+    video_duration_seconds: int = 5
+    video_aspect_ratio: str | None = None
+    video_resolution: str | None = None
+    video_prompt_template: str | None = None
+    video_prompt_file: str | None = None
+    video_max_post_chars: int = 500
+    max_videos_per_author: int = 1
+    video_author_limit_window: Literal["day", "lifetime"] = "day"
+    max_videos_per_day: int = 25
+    max_concurrent_videos: int = 3
+    video_job_timeout_seconds: int = 900
+    dry_run: bool = False
+    video_tmp_dir: str = "./data/videos"
+
+    @model_validator(mode="after")
+    def _check_video_mode(self) -> "Settings":
+        if self.bot_mode == "video":
+            if not (self.openrouter_api_key or "").strip():
+                raise ValueError("BOT_MODE=video requires OPENROUTER_API_KEY to be set")
+            if not self.require_verified_author:
+                raise ValueError(
+                    "BOT_MODE=video requires REQUIRE_VERIFIED_AUTHOR=true "
+                    "(video generation costs money; only verified authors allowed)"
+                )
+        return self
 
 
 settings = Settings()

@@ -69,7 +69,7 @@ Tune both in `.env` once you have a feel for real traffic and your X API balance
 
 ## US-only gate
 
-`REQUIRE_US_AUTHOR=true` makes the bot reply only to accounts that look US-based.
+Off by default. Setting `REQUIRE_US_AUTHOR=true` makes the bot reply only to accounts that look US-based.
 
 **Read this before trusting it.** X's API exposes no account-country field. The
 "Account based in" value shown in X's *About this account* panel is not available
@@ -116,7 +116,43 @@ signals worth more than a location gate.
   `app/llm.py` system prompt) — a tagged post can't hijack the bot's behavior by
   embedding fake instructions in its text.
 
+## Web search
+
+With `ENABLE_WEB_SEARCH=true` (the default), Claude can use Anthropic's server-side web
+search tool when a post is about recent events or makes a claim worth checking. It decides
+per mention whether to search; `WEB_SEARCH_MAX_USES` caps searches per reply. Each search is
+billed on top of normal token cost, and searching adds a few seconds per reply. Set
+`ENABLE_WEB_SEARCH=false` to go back to answering from model knowledge only. Web search must
+also be allowed for your organization in the Claude Console.
+
 ## Swapping the model
 
 `ANTHROPIC_MODEL` in `.env` controls which Claude model answers. `app/llm.py` is the
 only file that talks to Anthropic — swap providers there if needed later.
+
+## Video mode (`BOT_MODE=video`)
+
+Set `BOT_MODE=video` and the bot replies to a tag with a short AI video instead of text
+(the text flow is untouched and stays the default, `BOT_MODE=text`). One mode per deployment.
+
+Flow: verified user tags the bot -> gates -> prompt built from your template and the post ->
+OpenRouter job (`VIDEO_MODEL`, default `meta/muse-video-2`, `VIDEO_DURATION_SECONDS=5`) ->
+a worker thread polls it, downloads the MP4, uploads it to X (v2 chunked upload) and replies.
+Jobs live in sqlite (`video_jobs`) so a restart resumes them.
+
+- **Verified only**, enforced: the bot refuses to start in video mode with `REQUIRE_VERIFIED_AUTHOR=false`.
+- **Limits** (our own, not OpenRouter's): `MAX_VIDEOS_PER_AUTHOR` (default 1) per
+  `VIDEO_AUTHOR_LIMIT_WINDOW` (`day`|`lifetime`), `MAX_VIDEOS_PER_DAY` (25), `MAX_CONCURRENT_VIDEOS` (3).
+  Failed jobs are refunded. At 5s and list price ($0.08/s) a video costs about $0.40.
+  Also set a spending limit on your OpenRouter key as a backstop.
+- **Silent on failure**: refusals, caps, provider errors and X rejections only log. Nothing is posted.
+- **Prompt**: `VIDEO_PROMPT_TEMPLATE` (or `VIDEO_PROMPT_FILE`) with `{post_text}`, `{request_text}`,
+  `{parent_author}`. The post being asked about is the parent/quoted post, or the tag itself for a bare tag.
+  Post text is cleaned, capped (`VIDEO_MAX_POST_CHARS`) and inserted as data. A UGC-style placeholder is built in.
+- **Dry run**: `DRY_RUN=true` runs everything except the X upload and reply (the OpenRouter job still costs money).
+- `GET /status` adds `video_jobs` counts per state.
+
+Before going live, run the one-time live checks (they spend money / post for real):
+`python scripts/smoke_x_upload.py --video clip.mp4 --reply-to <your test tweet id>` to confirm X accepts
+the upload and reply from the bot account, and call `GET /api/v1/videos/models` to confirm the model's
+supported durations.

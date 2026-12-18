@@ -7,6 +7,7 @@ from app.config import settings
 from app.db import Store
 from app.geo import is_us_location
 from app.llm import explain_post
+from app.video_prompt import build_video_prompt, load_template
 from app.x_client import XClient
 
 log = logging.getLogger("poller")
@@ -25,14 +26,40 @@ class Poller:
             "replies_today": 0,
             "skipped_unverified": 0,
             "skipped_non_us": 0,
+            "videos_today": 0,
+            "skipped_video_cap": 0,
+            "skipped_no_text": 0,
         }
+        self.video_worker = None
+        self._video_template = None
+        if settings.bot_mode == "video":
+            # Imported lazily so text mode never needs the video stack.
+            from app.video import build_provider
+            from app.video_worker import VideoWorker
+
+            self._video_template = load_template(
+                settings.video_prompt_template, settings.video_prompt_file
+            )
+            self.video_worker = VideoWorker(
+                self.store,
+                build_provider(),
+                self.x,
+                tmp_dir=settings.video_tmp_dir,
+                max_concurrent=settings.max_concurrent_videos,
+                job_timeout_seconds=settings.video_job_timeout_seconds,
+                dry_run=settings.dry_run,
+            )
 
     def start(self):
+        if self.video_worker:
+            self.video_worker.start()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
     def stop(self):
         self._stop.set()
+        if self.video_worker:
+            self.video_worker.stop()
         if self._thread:
             self._thread.join(timeout=5)
 
@@ -49,7 +76,48 @@ class Poller:
             with self.status_lock:
                 self.status["last_poll_at"] = time.time()
                 self.status["replies_today"] = self.store.replies_today()
+                if self.video_worker:
+                    self.status["videos_today"] = self.store.videos_today()
             self._stop.wait(settings.poll_interval_seconds)
+
+    def _enqueue_video(self, mention):
+        """Video mode: gates, build the prompt, queue a job. The worker does the rest.
+        Every refusal is silent (logged only) and the mention is marked processed."""
+        cap_hit = None
+        if self.store.videos_today() >= settings.max_videos_per_day:
+            cap_hit = "daily video cap"
+        elif (
+            self.store.videos_for_author(mention.author_id, settings.video_author_limit_window)
+            >= settings.max_videos_per_author
+        ):
+            cap_hit = "per-author video limit"
+        if cap_hit:
+            log.info("skipping %s from %s: %s", mention.tweet_id, mention.author_username, cap_hit)
+            with self.status_lock:
+                self.status["skipped_video_cap"] += 1
+            self.store.mark_processed(mention.tweet_id, mention.author_id, replied=False)
+            return
+
+        # The post being asked about is the parent/quoted post; for a bare tag, the tag itself.
+        prompt = build_video_prompt(
+            self._video_template,
+            mention.parent_text or mention.text,
+            request_text=mention.text,
+            parent_author=mention.parent_author_username,
+            max_chars=settings.video_max_post_chars,
+        )
+        if prompt is None:
+            log.info("no usable text for video from %s", mention.tweet_id)
+            with self.status_lock:
+                self.status["skipped_no_text"] += 1
+            self.store.mark_processed(mention.tweet_id, mention.author_id, replied=False)
+            return
+
+        self.store.enqueue_video(
+            mention.tweet_id, mention.author_id, mention.author_username, prompt
+        )
+        self.store.mark_processed(mention.tweet_id, mention.author_id, replied=False)
+        log.info("queued video job for %s (@%s)", mention.tweet_id, mention.author_username)
 
     def process_once(self):
         since_id = self.store.get_since_id()
@@ -78,6 +146,10 @@ class Poller:
                 with self.status_lock:
                     self.status["skipped_non_us"] += 1
                 self.store.mark_processed(mention.tweet_id, mention.author_id, replied=False)
+                continue
+
+            if settings.bot_mode == "video":
+                self._enqueue_video(mention)
                 continue
 
             if self.store.replies_today() >= settings.max_replies_per_day:

@@ -1,8 +1,36 @@
+import logging
+import time
 from dataclasses import dataclass
+from pathlib import Path
 
+import requests
 import tweepy
+from requests_oauthlib import OAuth1
 
 from app.config import settings
+
+
+log = logging.getLogger(__name__)
+
+# 100 mentions/page x 100 pages = 10,000 per poll: a safety stop, not a practical limit.
+MAX_MENTION_PAGES = 100
+UPLOAD_BASE = "https://api.x.com/2/media/upload"
+CHUNK_SIZE = 4 * 1024 * 1024  # docs allow up to 8 MB per segment; 4 MB is conservative
+STATUS_TIMEOUT_SECS = 120
+HTTP_TIMEOUT = (10, 120)
+
+
+class XMediaError(Exception):
+    """Media upload / post-with-media failure. retryable=True for 5xx/429/network."""
+
+    def __init__(self, message: str, retryable: bool = False, status: int | None = None):
+        super().__init__(message)
+        self.retryable = retryable
+        self.status = status
+
+
+def _retryable_status(status: int) -> bool:
+    return status == 429 or status >= 500
 
 
 @dataclass
@@ -31,6 +59,13 @@ class XClient:
             wait_on_rate_limit=True,
         )
         self._bot_user_id: str | None = None
+        self._oauth = OAuth1(
+            settings.x_consumer_key,
+            settings.x_consumer_secret,
+            settings.x_access_token,
+            settings.x_access_token_secret,
+        )
+        self._http = requests.Session()
 
     @property
     def bot_user_id(self) -> str:
@@ -40,27 +75,51 @@ class XClient:
         return self._bot_user_id
 
     def fetch_mentions(self, since_id: str | None) -> list[MentionContext]:
-        resp = self.client.get_users_mentions(
-            id=self.bot_user_id,
-            since_id=since_id,
-            max_results=50,
-            expansions=[
-                "referenced_tweets.id",
-                "referenced_tweets.id.author_id",
-                "author_id",
-            ],
-            tweet_fields=["created_at", "text", "referenced_tweets", "author_id"],
-            user_fields=["username", "verified_type", "location"],
-        )
-        if not resp.data:
+        bot_id = str(self.bot_user_id)
+        tweets: list = []
+        users_by_id: dict = {}
+        tweets_by_id: dict = {}
+        token = None
+        for page in range(MAX_MENTION_PAGES):
+            kwargs = {"pagination_token": token} if token else {}
+            resp = self.client.get_users_mentions(
+                id=self.bot_user_id,
+                since_id=since_id,
+                max_results=100,
+                expansions=[
+                    "referenced_tweets.id",
+                    "referenced_tweets.id.author_id",
+                    "author_id",
+                ],
+                tweet_fields=["created_at", "text", "referenced_tweets", "author_id"],
+                user_fields=["username", "verified_type", "location"],
+                **kwargs,
+            )
+            if resp.data:
+                tweets.extend(resp.data)
+            includes = resp.includes or {}
+            for u in includes.get("users") or []:
+                users_by_id[u.id] = u
+            for t in includes.get("tweets") or []:
+                tweets_by_id[t.id] = t
+            token = (resp.meta or {}).get("next_token")
+            if not token:
+                break
+        else:
+            log.error(
+                "fetch_mentions hit the %d-page cap; older mentions were SKIPPED",
+                MAX_MENTION_PAGES,
+            )
+        if not tweets:
             return []
 
-        users_by_id = {u.id: u for u in (resp.includes.get("users") or [])}
-        tweets_by_id = {t.id: t for t in (resp.includes.get("tweets") or [])}
+        # Pages are newest-first; sort oldest-first by id (snowflake ids increase with time).
+        tweets.sort(key=lambda t: int(t.id))
 
         out = []
-        # API returns newest-first; process oldest-first so since_id advances correctly.
-        for tweet in reversed(resp.data):
+        for tweet in tweets:
+            if str(tweet.author_id) == bot_id:
+                continue
             author = users_by_id.get(tweet.author_id)
             parent_text = None
             parent_author_username = None
@@ -90,3 +149,91 @@ class XClient:
 
     def reply(self, tweet_id: str, text: str) -> None:
         self.client.create_tweet(text=text, in_reply_to_tweet_id=tweet_id)
+
+    # ---- media ----
+
+    def _call(self, method: str, url: str, **kw) -> dict:
+        try:
+            r = self._http.request(method, url, auth=self._oauth, timeout=HTTP_TIMEOUT, **kw)
+        except requests.RequestException as e:
+            raise XMediaError(f"network error calling {url}: {type(e).__name__}", True) from None
+        if r.status_code >= 400:
+            body = (r.text or "")[:500]
+            raise XMediaError(
+                f"X media API {method} {url} -> {r.status_code}: {body}",
+                _retryable_status(r.status_code),
+                r.status_code,
+            )
+        if not r.content:
+            return {}
+        try:
+            return r.json()
+        except ValueError:
+            raise XMediaError(f"non-JSON response from {url}", True, r.status_code) from None
+
+    def upload_video(self, path: Path) -> str:
+        """Chunked v2 upload (initialize/append/finalize/status). Returns media_id (str)."""
+        path = Path(path)
+        total = path.stat().st_size
+        if total <= 0:
+            raise XMediaError("video file is empty", False)
+        init = self._call(
+            "POST",
+            f"{UPLOAD_BASE}/initialize",
+            json={"media_type": "video/mp4", "total_bytes": total, "media_category": "tweet_video"},
+        )
+        media_id = str((init.get("data") or {}).get("id") or "")
+        if not media_id:
+            raise XMediaError("initialize returned no media id", False)
+
+        with open(path, "rb") as f:
+            index = 0
+            while True:
+                chunk = f.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                self._call(
+                    "POST",
+                    f"{UPLOAD_BASE}/{media_id}/append",
+                    data={"segment_index": str(index)},
+                    files={"media": ("chunk", chunk, "application/octet-stream")},
+                )
+                index += 1
+
+        fin = self._call("POST", f"{UPLOAD_BASE}/{media_id}/finalize")
+        info = (fin.get("data") or {}).get("processing_info")
+        deadline = time.monotonic() + STATUS_TIMEOUT_SECS
+        while info:
+            state = info.get("state")
+            if state == "succeeded":
+                break
+            if state == "failed":
+                err = info.get("error") or {}
+                raise XMediaError(
+                    f"X video processing failed: {err.get('message') or err or 'unknown'}", False
+                )
+            wait = min(max(int(info.get("check_after_secs") or 1), 1), 30)
+            if time.monotonic() + wait > deadline:
+                raise XMediaError("timed out waiting for X video processing", True)
+            time.sleep(wait)
+            st = self._call(
+                "GET", UPLOAD_BASE, params={"command": "STATUS", "media_id": media_id}
+            )
+            info = (st.get("data") or {}).get("processing_info")
+        return media_id
+
+    def reply_with_media(self, tweet_id: str, text: str, media_id: str) -> str:
+        try:
+            resp = self.client.create_tweet(
+                text=text, in_reply_to_tweet_id=tweet_id, media_ids=[media_id]
+            )
+        except tweepy.errors.HTTPException as e:
+            status = getattr(e.response, "status_code", None)
+            raise XMediaError(
+                f"create_tweet with media failed ({status}): {e}",
+                status is not None and _retryable_status(status),
+                status,
+            ) from None
+        except (requests.RequestException, tweepy.errors.TweepyException) as e:
+            raise XMediaError(f"create_tweet network error: {type(e).__name__}", True) from None
+        return str(resp.data["id"])
