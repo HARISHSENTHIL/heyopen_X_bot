@@ -158,3 +158,103 @@ def test_settings_video_valid():
 
 def test_settings_text_mode_unvalidated():
     assert _s(require_verified_author=False).bot_mode == "text"
+
+
+# ---- Scaling additions ----
+
+def test_settings_scaling_defaults(monkeypatch):
+    for k in ("VIDEO_MAX_POST_CHARS", "MAX_CONCURRENT_VIDEOS", "VIDEO_WORKER_THREADS"):
+        monkeypatch.delenv(k, raising=False)
+    s = _s()
+    assert s.video_max_post_chars == 0
+    assert s.max_concurrent_videos == 10
+    assert s.video_worker_threads == 8
+    assert s.video_x_concurrency == 4
+    assert s.video_queue_max_age_seconds == 21600
+    assert s.video_poll_interval_seconds == 3.0
+
+
+def test_wal_and_pragmas(store):
+    cur = store._conn
+    assert cur.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    assert cur.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+    assert cur.execute("PRAGMA synchronous").fetchone()[0] == 1  # NORMAL
+
+
+def test_memory_db_works():
+    s = Store(":memory:")
+    assert s.enqueue_video("1", "a", "alice", "p") is True
+    assert s.get_job("1").status == VIDEO_QUEUED
+
+
+def test_indexes_exist(store):
+    names = {
+        r[0] for r in store._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='video_jobs'"
+        )
+    }
+    assert {"idx_video_jobs_status_created", "idx_video_jobs_author_day"} <= names
+    cols = [r[2] for r in store._conn.execute("PRAGMA index_info(idx_video_jobs_author_day)")]
+    assert cols == ["author_id", "day"]
+
+
+def test_queue_stats(store):
+    assert store.queue_stats() == {"queued": 0, "oldest_queued_age_seconds": None}
+    store.enqueue_video("1", "a", "alice", "p")
+    store.enqueue_video("2", "a", "alice", "p")
+    st = store.queue_stats()
+    assert st["queued"] == 2 and 0 <= st["oldest_queued_age_seconds"] < 5
+    store.update_job("1", created_at="2000-01-01 00:00:00")
+    st = store.queue_stats()
+    assert st["queued"] == 2 and st["oldest_queued_age_seconds"] > 86400 * 365
+    store.update_job("1", status=VIDEO_READY)
+    assert store.queue_stats()["queued"] == 1
+    store.update_job("2", status=VIDEO_READY)
+    assert store.queue_stats() == {"queued": 0, "oldest_queued_age_seconds": None}
+
+
+def test_status_counts(store):
+    assert store.status_counts() == {}
+    for i in range(4):
+        store.enqueue_video(str(i), "a", "alice", "p")
+    store.update_job("0", status=VIDEO_READY)
+    store.update_job("1", status=VIDEO_READY)
+    store.update_job("2", status=VIDEO_FAILED)
+    assert store.status_counts() == {VIDEO_READY: 2, VIDEO_FAILED: 1, VIDEO_QUEUED: 1}
+
+
+def test_update_job_sets_null(store):
+    store.enqueue_video("1", "a", "alice", "p")
+    store.update_job("1", status=VIDEO_SUBMITTED, submitted_at=5.0, error="x")
+    assert store.get_job("1").submitted_at == 5.0
+    store.update_job("1", status=VIDEO_QUEUED, submitted_at=None, error=None)
+    job = store.get_job("1")
+    assert job.status == VIDEO_QUEUED and job.submitted_at is None and job.error is None
+
+
+def test_thread_safety(store):
+    import threading
+
+    n_threads, n_ops = 8, 200
+    errors: list[BaseException] = []
+
+    def work(t):
+        try:
+            for i in range(n_ops):
+                tid = f"{t}-{i}"
+                assert store.enqueue_video(tid, f"a{t}", "u", "p") is True
+                store.update_job(tid, status=VIDEO_READY if i % 2 else VIDEO_SUBMITTED)
+                store.jobs_in_status(VIDEO_QUEUED, VIDEO_READY)
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=work, args=(t,)) for t in range(n_threads)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert errors == []
+    total = n_threads * n_ops
+    assert store.status_counts() == {VIDEO_READY: total // 2, VIDEO_SUBMITTED: total // 2}
+    assert store.videos_today() == total
+    assert len(store.jobs_in_status(VIDEO_READY)) == total // 2

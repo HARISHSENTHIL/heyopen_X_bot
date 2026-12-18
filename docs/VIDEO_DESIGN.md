@@ -11,7 +11,7 @@ Status: DRAFT, decisions recorded, awaiting go-ahead to build. Branch: `feature/
 - On failure or refusal: **silent** (log only; no failure-reply flag exists). Refunded from the author's daily count.
 - Duration **5s** (~$0.40/video at list price). `MAX_VIDEOS_PER_DAY=25` (~$10/day max), our own cap, not an OpenRouter limit.
 - `MAX_CONCURRENT_VIDEOS=3` in-flight jobs; 429/provider errors back off then fail silently (refunded).
-- Default prompt template: UGC-style (owner will supply the real one later); lives in `app/video_prompt.py`, override via env.
+- Default prompt: NO system prompt, just the user's content (`{post_text}`); optional wrapper via `VIDEO_PROMPT_TEMPLATE`/`_FILE`.
 - Input post: the parent/quoted post if the mention is a reply/quote, else the mention text itself.
 
 ## Goal

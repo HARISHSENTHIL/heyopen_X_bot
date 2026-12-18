@@ -33,6 +33,30 @@ def _retryable_status(status: int) -> bool:
     return status == 429 or status >= 500
 
 
+def _full_text(tweet) -> str:
+    """Full post text. X clips `text` to ~280 chars for long posts; the full text is in
+    `note_tweet.text` (only present when the note_tweet tweet field is requested). tweepy 4.17's
+    Tweet has no note_tweet attribute, so it lives in `tweet.data`; also accept an attribute.
+    Never raises; falls back to `text`."""
+    try:
+        for note in (
+            getattr(tweet, "note_tweet", None),
+            (getattr(tweet, "data", None) or {}).get("note_tweet")
+            if isinstance(getattr(tweet, "data", None), dict)
+            else None,
+        ):
+            if isinstance(note, dict):
+                full = note.get("text")
+                if isinstance(full, str) and full:
+                    return full
+    except Exception:
+        pass
+    try:
+        return getattr(tweet, "text", None) or ""
+    except Exception:
+        return ""
+
+
 @dataclass
 class MentionContext:
     tweet_id: str
@@ -59,6 +83,7 @@ class XClient:
             wait_on_rate_limit=True,
         )
         self._bot_user_id: str | None = None
+        self._bot_username: str | None = None
         self._oauth = OAuth1(
             settings.x_consumer_key,
             settings.x_consumer_secret,
@@ -72,7 +97,13 @@ class XClient:
         if self._bot_user_id is None:
             me = self.client.get_me()
             self._bot_user_id = me.data.id
+            self._bot_username = getattr(me.data, "username", None)
         return self._bot_user_id
+
+    @property
+    def bot_username(self) -> str | None:
+        _ = self.bot_user_id  # loads both id and username on first use
+        return self._bot_username
 
     def fetch_mentions(self, since_id: str | None) -> list[MentionContext]:
         bot_id = str(self.bot_user_id)
@@ -91,7 +122,9 @@ class XClient:
                     "referenced_tweets.id.author_id",
                     "author_id",
                 ],
-                tweet_fields=["created_at", "text", "referenced_tweets", "author_id"],
+                tweet_fields=[
+                    "created_at", "text", "referenced_tweets", "author_id", "note_tweet",
+                ],
                 user_fields=["username", "verified_type", "location"],
                 **kwargs,
             )
@@ -127,7 +160,7 @@ class XClient:
                 if ref.type in ("replied_to", "quoted"):
                     parent = tweets_by_id.get(ref.id)
                     if parent:
-                        parent_text = parent.text
+                        parent_text = _full_text(parent)
                         parent_author = users_by_id.get(parent.author_id)
                         parent_author_username = (
                             parent_author.username if parent_author else None
@@ -136,7 +169,7 @@ class XClient:
             out.append(
                 MentionContext(
                     tweet_id=tweet.id,
-                    text=tweet.text,
+                    text=_full_text(tweet),
                     author_id=tweet.author_id,
                     author_username=author.username if author else "there",
                     author_verified_type=author.verified_type if author else "none",
@@ -145,6 +178,21 @@ class XClient:
                     parent_author_username=parent_author_username,
                 )
             )
+        return out
+
+    def recent_reply_targets(self) -> set[str]:
+        """IDs of the tweets the bot account recently replied to (last ~100 tweets of its own timeline)."""
+        resp = self.client.get_users_tweets(
+            id=self.bot_user_id,
+            max_results=100,
+            tweet_fields=["referenced_tweets", "created_at"],
+            exclude=["retweets"],
+        )
+        out: set[str] = set()
+        for t in resp.data or []:
+            for ref in getattr(t, "referenced_tweets", None) or []:
+                if ref.type == "replied_to":
+                    out.add(str(ref.id))
         return out
 
     def reply(self, tweet_id: str, text: str) -> None:

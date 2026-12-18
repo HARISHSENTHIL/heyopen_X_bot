@@ -201,3 +201,81 @@ def test_self_mention_dropped_and_missing_author_default(xc):
 def test_empty(xc):
     xc.client.get_users_mentions.return_value = page([])
     assert xc.fetch_mentions(None) == []
+
+
+# ---- note_tweet / full text ----
+
+LONG = "L" * 600
+
+
+def test_full_text_shapes():
+    ft = x_client._full_text
+    assert ft(NS(text="short")) == "short"
+    assert ft(NS(text="clip", data={"note_tweet": {"text": LONG, "entities": {}}})) == LONG
+    assert ft(NS(text="clip", note_tweet={"text": LONG})) == LONG
+    for bad in (None, "str", [], {}, {"text": None}, {"text": ""}, {"text": 5}):
+        assert ft(NS(text="clip", data={"note_tweet": bad})) == "clip"
+        assert ft(NS(text="clip", note_tweet=bad)) == "clip"
+    assert ft(NS(text="clip", data="notadict")) == "clip"
+    assert ft(NS()) == ""
+
+
+def test_fetch_requests_note_tweet(xc):
+    xc.client.get_users_mentions.return_value = page([])
+    xc.fetch_mentions(None)
+    assert "note_tweet" in xc.client.get_users_mentions.call_args.kwargs["tweet_fields"]
+
+
+def test_mention_and_parent_note_tweet(xc):
+    parent = NS(id="1", text="pclip", author_id="2", data={"note_tweet": {"text": "P" * 400}})
+    m = NS(id="9", text="mclip", author_id="1", data={"note_tweet": {"text": LONG}},
+           referenced_tweets=[NS(type="quoted", id="1")])
+    xc.client.get_users_mentions.return_value = page([m], [USER], [parent])
+    out = xc.fetch_mentions(None)
+    assert out[0].text == LONG and out[0].parent_text == "P" * 400
+
+
+def test_plain_and_malformed_note_tweet(xc):
+    parent = NS(id="1", text="parent", author_id="2", data={"note_tweet": "junk"})
+    m = NS(id="9", text="plain", author_id="1", referenced_tweets=[NS(type="replied_to", id="1")])
+    xc.client.get_users_mentions.return_value = page([m], [USER], [parent])
+    out = xc.fetch_mentions(None)
+    assert out[0].text == "plain" and out[0].parent_text == "parent"
+
+
+# ---- recent_reply_targets ----
+
+def _t(refs):
+    return NS(referenced_tweets=refs)
+
+
+def test_recent_reply_targets_normal(xc):
+    xc.client.get_users_tweets.return_value = NS(data=[
+        _t([NS(type="replied_to", id=11)]),
+        _t([NS(type="replied_to", id="12")]),
+        _t([NS(type="quoted", id=13)]),
+        _t(None),
+    ])
+    assert xc.recent_reply_targets() == {"11", "12"}
+    xc.client.get_users_tweets.assert_called_once_with(
+        id="999", max_results=100, tweet_fields=["referenced_tweets", "created_at"],
+        exclude=["retweets"],
+    )
+
+
+def test_recent_reply_targets_empty_and_non_reply(xc):
+    xc.client.get_users_tweets.return_value = NS(data=None)
+    assert xc.recent_reply_targets() == set()
+    xc.client.get_users_tweets.return_value = NS(data=[_t([NS(type="quoted", id=1)]), _t(None)])
+    assert xc.recent_reply_targets() == set()
+
+
+def test_recent_reply_targets_ids_are_str(xc):
+    xc.client.get_users_tweets.return_value = NS(data=[_t([NS(type="replied_to", id=5)])])
+    assert all(isinstance(i, str) for i in xc.recent_reply_targets())
+
+
+def test_recent_reply_targets_propagates(xc):
+    xc.client.get_users_tweets.side_effect = RuntimeError("x")
+    with pytest.raises(RuntimeError):
+        xc.recent_reply_targets()

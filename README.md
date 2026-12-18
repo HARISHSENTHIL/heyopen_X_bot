@@ -146,9 +146,10 @@ Jobs live in sqlite (`video_jobs`) so a restart resumes them.
   Failed jobs are refunded. At 5s and list price ($0.08/s) a video costs about $0.40.
   Also set a spending limit on your OpenRouter key as a backstop.
 - **Silent on failure**: refusals, caps, provider errors and X rejections only log. Nothing is posted.
-- **Prompt**: `VIDEO_PROMPT_TEMPLATE` (or `VIDEO_PROMPT_FILE`) with `{post_text}`, `{request_text}`,
-  `{parent_author}`. The post being asked about is the parent/quoted post, or the tag itself for a bare tag.
-  Post text is cleaned, capped (`VIDEO_MAX_POST_CHARS`) and inserted as data. A UGC-style placeholder is built in.
+- **Prompt**: by default the video prompt is just the user's content, with no added system prompt: the
+  parent/quoted post, or the tag text itself for a bare tag (leading @mentions removed, cleaned, capped at
+  `VIDEO_MAX_POST_CHARS`). Optionally set `VIDEO_PROMPT_TEMPLATE` (or `VIDEO_PROMPT_FILE`) to wrap it, using
+  `{post_text}`, `{request_text}`, `{parent_author}`.
 - **Dry run**: `DRY_RUN=true` runs everything except the X upload and reply (the OpenRouter job still costs money).
 - `GET /status` adds `video_jobs` counts per state.
 
@@ -156,3 +157,14 @@ Before going live, run the one-time live checks (they spend money / post for rea
 `python scripts/smoke_x_upload.py --video clip.mp4 --reply-to <your test tweet id>` to confirm X accepts
 the upload and reply from the bot account, and call `GET /api/v1/videos/models` to confirm the model's
 supported durations.
+
+### Speed and the prompt enhancer
+- **Prompt enhancer** (`VIDEO_ENHANCE=true`): a fast chat model through OpenRouter
+  (`VIDEO_ENHANCER_MODEL`, default `google/gemini-2.5-flash-lite`, about 1.3 s) turns the user's text into a richer
+  video prompt. It only enriches: it keeps every detail, never refuses or censors, and a bare greeting becomes a
+  friendly scene. Any failure or `VIDEO_ENHANCER_TIMEOUT_SECONDS` timeout sends the user's original text, and texts over
+  `VIDEO_ENHANCER_MAX_INPUT_CHARS` are sent as written. Swap the model with one line, for example
+  `deepseek/deepseek-v4-flash-0731`. Set `VIDEO_ENHANCER_PROMPT_FILE` to replace the built-in instructions.
+- **Where the time goes** (measured on real jobs): finding the tag (the polling interval), the render itself (about
+  35-40 s for 5 s of video, 55-70 s for 10 s), then download, X upload and reply (about 6-10 s). Lower
+  `POLL_INTERVAL_SECONDS` (5 is safe under X's 300 reads per 15 min) and `VIDEO_DURATION_SECONDS` to go faster.

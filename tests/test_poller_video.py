@@ -102,3 +102,23 @@ def test_failed_job_refunds_author_for_next_tag(make):
     p.x.mentions = [mention(2)]
     p.process_once()
     assert p.store.get_job("2") is not None
+
+
+def test_users_own_comment_beats_the_post_they_replied_under(make):
+    p = make([mention(1, text="@AskHeyOpen a cat surfing a huge wave", parent="the post text")])
+    p.process_once()
+    prompt = p.store.get_job("1").prompt
+    assert "a cat surfing a huge wave" in prompt and "the post text" not in prompt
+
+
+def test_make_a_video_of_this_uses_the_parent_post(make):
+    p = make([mention(1, text="@AskHeyOpen make a video of this", parent="the post text")])
+    p.process_once()
+    assert p.store.get_job("1").prompt == "the post text"
+
+
+def test_comment_referring_to_post_gets_post_as_context(make):
+    p = make([mention(1, text="@AskHeyOpen make this but in anime style", parent="the post text")])
+    p.process_once()
+    prompt = p.store.get_job("1").prompt
+    assert prompt.startswith("make this but in anime style") and "the post text" in prompt

@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     anthropic_api_key: str
     anthropic_model: str = "claude-sonnet-5-5"
 
-    poll_interval_seconds: int = 30
+    poll_interval_seconds: int = 10
     max_replies_per_day: int = 200
     max_replies_per_author_per_day: int = 5
     require_verified_author: bool = True
@@ -34,12 +34,22 @@ class Settings(BaseSettings):
     video_resolution: str | None = None
     video_prompt_template: str | None = None
     video_prompt_file: str | None = None
-    video_max_post_chars: int = 500
-    max_videos_per_author: int = 1
+    video_max_post_chars: int = 0  # 0 = never truncate
+    max_videos_per_author: int = 1  # 0 = unlimited
     video_author_limit_window: Literal["day", "lifetime"] = "day"
-    max_videos_per_day: int = 25
-    max_concurrent_videos: int = 3
+    max_videos_per_day: int = 25  # 0 = unlimited
+    max_concurrent_videos: int = 10
     video_job_timeout_seconds: int = 900
+    video_worker_threads: int = 8
+    video_x_concurrency: int = 4
+    video_queue_max_age_seconds: int = 21600
+    video_poll_interval_seconds: float = 3.0  # seconds between status checks of one render
+    video_enhance: bool = True  # rewrite the user's text into a richer video prompt (fast model)
+    video_enhancer_model: str = "google/gemini-2.5-flash-lite"  # any OpenRouter chat model id
+    video_enhancer_timeout_seconds: float = 4.0  # on timeout the original text is used
+    video_enhancer_max_input_chars: int = 600  # longer texts are sent as written; 0 = enhance any length
+    video_enhancer_prompt_file: str | None = None  # optional file replacing the built-in instructions
+    video_replies_per_15min: int = 80  # X allows ~100 posts/15min per account; 0 = no pacing
     dry_run: bool = False
     video_tmp_dir: str = "./data/videos"
 

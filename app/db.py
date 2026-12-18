@@ -49,7 +49,12 @@ class Store:
     def __init__(self, db_path: str):
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(
+            db_path, check_same_thread=False, timeout=5.0
+        )
+        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn.execute("PRAGMA journal_mode=WAL")  # no-op (returns 'memory') for :memory:
+        self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS processed_mentions (
                 tweet_id TEXT PRIMARY KEY,
@@ -82,6 +87,14 @@ class Store:
                 updated_at TEXT NOT NULL DEFAULT (datetime('now')),
                 submitted_at REAL
             )"""
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_video_jobs_status_created "
+            "ON video_jobs (status, created_at)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_video_jobs_author_day "
+            "ON video_jobs (author_id, day)"
         )
         self._conn.commit()
 
@@ -202,6 +215,25 @@ class Store:
                 statuses,
             ).fetchall()
         return [VideoJob(*r) for r in rows]
+
+    def queue_stats(self) -> dict:
+        with self._cursor() as cur:
+            n, oldest = cur.execute(
+                "SELECT COUNT(*), MIN(CAST(strftime('%s', created_at) AS INTEGER)) "
+                "FROM video_jobs WHERE status = ?",
+                (VIDEO_QUEUED,),
+            ).fetchone()
+            now = cur.execute("SELECT CAST(strftime('%s','now') AS INTEGER)").fetchone()[0]
+        if not n or oldest is None:
+            return {"queued": 0, "oldest_queued_age_seconds": None}
+        return {"queued": n, "oldest_queued_age_seconds": float(max(0, now - oldest))}
+
+    def status_counts(self) -> dict[str, int]:
+        with self._cursor() as cur:
+            rows = cur.execute(
+                "SELECT status, COUNT(*) FROM video_jobs GROUP BY status"
+            ).fetchall()
+        return {s: c for s, c in rows}
 
     def get_job(self, tweet_id: str) -> VideoJob | None:
         with self._cursor() as cur:

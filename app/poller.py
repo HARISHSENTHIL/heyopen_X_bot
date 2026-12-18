@@ -7,7 +7,7 @@ from app.config import settings
 from app.db import Store
 from app.geo import is_us_location
 from app.llm import explain_post
-from app.video_prompt import build_video_prompt, load_template
+from app.video_prompt import build_video_prompt, choose_subject, load_template
 from app.x_client import XClient
 
 log = logging.getLogger("poller")
@@ -35,6 +35,7 @@ class Poller:
         if settings.bot_mode == "video":
             # Imported lazily so text mode never needs the video stack.
             from app.video import build_provider
+            from app.video_enhancer import build_enhancer
             from app.video_worker import VideoWorker
 
             self._video_template = load_template(
@@ -48,6 +49,12 @@ class Poller:
                 max_concurrent=settings.max_concurrent_videos,
                 job_timeout_seconds=settings.video_job_timeout_seconds,
                 dry_run=settings.dry_run,
+                threads=settings.video_worker_threads,
+                x_concurrency=settings.video_x_concurrency,
+                queue_max_age_seconds=settings.video_queue_max_age_seconds,
+                poll_interval_seconds=settings.video_poll_interval_seconds,
+                replies_per_15min=settings.video_replies_per_15min,
+                enhancer=build_enhancer(),
             )
 
     def start(self):
@@ -84,10 +91,12 @@ class Poller:
         """Video mode: gates, build the prompt, queue a job. The worker does the rest.
         Every refusal is silent (logged only) and the mention is marked processed."""
         cap_hit = None
-        if self.store.videos_today() >= settings.max_videos_per_day:
+        # 0 means unlimited for both caps.
+        if settings.max_videos_per_day and self.store.videos_today() >= settings.max_videos_per_day:
             cap_hit = "daily video cap"
         elif (
-            self.store.videos_for_author(mention.author_id, settings.video_author_limit_window)
+            settings.max_videos_per_author
+            and self.store.videos_for_author(mention.author_id, settings.video_author_limit_window)
             >= settings.max_videos_per_author
         ):
             cap_hit = "per-author video limit"
@@ -98,10 +107,17 @@ class Poller:
             self.store.mark_processed(mention.tweet_id, mention.author_id, replied=False)
             return
 
-        # The post being asked about is the parent/quoted post; for a bare tag, the tag itself.
+        # The user's own words win over the post they replied under (see choose_subject).
+        try:
+            bot_handle = self.x.bot_username
+        except Exception:  # noqa: BLE001 — only used to tidy the prompt
+            bot_handle = None
+        subject = choose_subject(
+            mention.text, mention.parent_text, bot_handle, settings.video_max_post_chars
+        )
         prompt = build_video_prompt(
             self._video_template,
-            mention.parent_text or mention.text,
+            subject,
             request_text=mention.text,
             parent_author=mention.parent_author_username,
             max_chars=settings.video_max_post_chars,

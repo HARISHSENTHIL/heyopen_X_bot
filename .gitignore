@@ -4,3 +4,6 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+data/*.db-shm
+data/*.db-wal
+data/videos/
