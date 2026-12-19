@@ -7,6 +7,7 @@ from app.config import settings
 from app.db import Store
 from app.geo import is_us_location
 from app.llm import explain_post
+from app.tagging import is_explicit_tag
 from app.video_prompt import build_video_prompt, choose_subject, load_template
 from app.x_client import XClient
 
@@ -25,6 +26,7 @@ class Poller:
             "last_error": None,
             "replies_today": 0,
             "skipped_unverified": 0,
+            "skipped_not_tagged": 0,
             "skipped_non_us": 0,
             "videos_today": 0,
             "skipped_video_cap": 0,
@@ -144,6 +146,16 @@ class Poller:
             self.store.set_since_id(mention.tweet_id)
 
             if self.store.already_processed(mention.tweet_id):
+                continue
+
+            bot_name = getattr(self.x, "bot_username", None)
+            if bot_name and not is_explicit_tag(
+                mention.text, mention.parent_text, mention.parent_author_username, bot_name
+            ):
+                log.info("skipping %s: bot not explicitly tagged (auto-added reply prefix)", mention.tweet_id)
+                with self.status_lock:
+                    self.status["skipped_not_tagged"] += 1
+                self.store.mark_processed(mention.tweet_id, mention.author_id, replied=False)
                 continue
 
             if settings.require_verified_author and mention.author_verified_type == "none":
