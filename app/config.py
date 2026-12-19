@@ -58,11 +58,6 @@ class Settings(BaseSettings):
         if self.bot_mode == "video":
             if not (self.openrouter_api_key or "").strip():
                 raise ValueError("BOT_MODE=video requires OPENROUTER_API_KEY to be set")
-            if not self.require_verified_author:
-                raise ValueError(
-                    "BOT_MODE=video requires REQUIRE_VERIFIED_AUTHOR=true "
-                    "(video generation costs money; only verified authors allowed)"
-                )
         return self
 
 

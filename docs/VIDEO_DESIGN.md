@@ -66,7 +66,7 @@ The operator controls the prompt; the tagger only supplies the post.
 | `MAX_CONCURRENT_VIDEOS` | 3 | max jobs rendering at once |
 | `VIDEO_JOB_TIMEOUT_SECONDS` | 900 | give up on a stuck job |
 | `DRY_RUN` | `false` | do everything except the X upload and reply (logs instead) |
-| `REQUIRE_VERIFIED_AUTHOR` | `true` | **forced on in video mode**; startup fails if false |
+| `REQUIRE_VERIFIED_AUTHOR` | `true` | set `false` to allow all users in video mode (limits below still apply) |
 
 Counting rule: a job counts toward the author and daily limits from the moment it is
 enqueued (so in-flight jobs can't be double-spent). A job that ends `failed` or `rejected`

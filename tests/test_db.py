@@ -145,9 +145,9 @@ def test_settings_video_requires_key(monkeypatch):
         _s(bot_mode="video", openrouter_api_key="  ")
 
 
-def test_settings_video_requires_verified(monkeypatch):
-    with pytest.raises(ValueError, match="REQUIRE_VERIFIED_AUTHOR"):
-        _s(bot_mode="video", openrouter_api_key="k", require_verified_author=False)
+def test_settings_video_allows_unverified_when_configured():
+    s = _s(bot_mode="video", openrouter_api_key="k", require_verified_author=False)
+    assert s.require_verified_author is False
 
 
 def test_settings_video_valid():

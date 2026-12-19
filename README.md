@@ -140,7 +140,7 @@ OpenRouter job (`VIDEO_MODEL`, default `meta/muse-video-2`, `VIDEO_DURATION_SECO
 a worker thread polls it, downloads the MP4, uploads it to X (v2 chunked upload) and replies.
 Jobs live in sqlite (`video_jobs`) so a restart resumes them.
 
-- **Verified only**, enforced: the bot refuses to start in video mode with `REQUIRE_VERIFIED_AUTHOR=false`.
+- **Who can use it**: verified accounts by default. Set `REQUIRE_VERIFIED_AUTHOR=false` to open video mode to all users; the per-author and daily limits below then are your cost control.
 - **Limits** (our own, not OpenRouter's): `MAX_VIDEOS_PER_AUTHOR` (default 1) per
   `VIDEO_AUTHOR_LIMIT_WINDOW` (`day`|`lifetime`), `MAX_VIDEOS_PER_DAY` (25), `MAX_CONCURRENT_VIDEOS` (3).
   Failed jobs are refunded. At 5s and list price ($0.08/s) a video costs about $0.40.
