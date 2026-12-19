@@ -152,7 +152,7 @@ class Poller:
             if bot_name and not is_explicit_tag(
                 mention.text, mention.parent_text, mention.parent_author_username, bot_name
             ):
-                log.info("skipping %s: bot not explicitly tagged (auto-added reply prefix)", mention.tweet_id)
+                log.info("skipping %s: bot not explicitly tagged (auto-added reply prefix); text=%r", mention.tweet_id, mention.text[:120])
                 with self.status_lock:
                     self.status["skipped_not_tagged"] += 1
                 self.store.mark_processed(mention.tweet_id, mention.author_id, replied=False)
